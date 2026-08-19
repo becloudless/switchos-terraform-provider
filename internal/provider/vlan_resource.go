@@ -1,0 +1,307 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+
+	switchos "github.com/becloudless/switchos-client"
+
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
+
+var _ resource.Resource = &vlanResource{}
+var _ resource.ResourceWithImportState = &vlanResource{}
+
+// vlanResource manages one entry of the device's VLAN table. The
+// underlying SwOS API replaces the entire table in one PUT, so
+// Create/Update/Delete all read the full table, mutate only this
+// entry, and write the full table back (serialized via apiClient.mu).
+type vlanResource struct {
+	client *apiClient
+}
+
+func NewVlanResource() resource.Resource {
+	return &vlanResource{}
+}
+
+type vlanResourceModel struct {
+	VlanId        types.Int64  `tfsdk:"vlan_id"`
+	Members       types.Int64  `tfsdk:"members"`
+	IgmpSnooping  types.Bool   `tfsdk:"igmp_snooping"`
+	Learning      types.Bool   `tfsdk:"learning"`
+	Mirror        types.Bool   `tfsdk:"mirror"`
+	Name          types.String `tfsdk:"name"`
+	PortIsolation types.Bool   `tfsdk:"port_isolation"`
+}
+
+func (r *vlanResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_vlan"
+}
+
+func (r *vlanResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "Manages one entry of the device's VLAN table. `members`/`learning`/`mirror`/`name`/`port_isolation` are not supported on every board (css106p in particular only supports `igmp_snooping`) - unsupported fields read back as null.",
+		Attributes: map[string]schema.Attribute{
+			"vlan_id": schema.Int64Attribute{
+				MarkdownDescription: "VLAN ID. Must be unique across the table.",
+				Required:            true,
+				PlanModifiers:       []planmodifier.Int64{int64planmodifier.RequiresReplace()},
+			},
+			"members": schema.Int64Attribute{
+				MarkdownDescription: "Bit-packed port membership mask (bit 0 = port 1). Not supported on css106p.",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+			},
+			"igmp_snooping": schema.BoolAttribute{
+				MarkdownDescription: "Enable IGMP snooping for this VLAN. Supported on every board.",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+			"learning": schema.BoolAttribute{
+				MarkdownDescription: "Enable MAC learning for this VLAN. css318g/css328p/css354 only.",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+			"mirror": schema.BoolAttribute{
+				MarkdownDescription: "Enable port mirroring for this VLAN. css318g/css328p/css354 only.",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+			"name": schema.StringAttribute{
+				MarkdownDescription: "VLAN name. css318g/css328p/css354 only.",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"port_isolation": schema.BoolAttribute{
+				MarkdownDescription: "Enable port isolation for this VLAN. css318g/css328p/css354 only.",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+		},
+	}
+}
+
+func (r *vlanResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	if req.ProviderData == nil {
+		return
+	}
+	client, ok := req.ProviderData.(*apiClient)
+	if !ok {
+		resp.Diagnostics.AddError("Unexpected Resource Configure Type", fmt.Sprintf("Expected *apiClient, got: %T", req.ProviderData))
+		return
+	}
+	r.client = client
+}
+
+func vlanModelFromEntry(model *vlanResourceModel, e *switchos.VlanEntry) {
+	model.VlanId = int64PtrToValue(e.VlanId)
+	model.Members = int64PtrToValue(e.Members)
+	model.IgmpSnooping = int64PtrToBoolValue(e.IgmpSnooping)
+	model.Learning = int64PtrToBoolValue(e.Learning)
+	model.Mirror = int64PtrToBoolValue(e.Mirror)
+	model.Name = stringPtrToValue(e.Name)
+	model.PortIsolation = int64PtrToBoolValue(e.PortIsolation)
+}
+
+func vlanEntryApplyPlan(e *switchos.VlanEntry, model *vlanResourceModel) {
+	if !model.Members.IsUnknown() && !model.Members.IsNull() {
+		e.Members = int64ValueToPtr(model.Members)
+	}
+	if !model.IgmpSnooping.IsUnknown() && !model.IgmpSnooping.IsNull() {
+		e.IgmpSnooping = boolValueToInt64Ptr(model.IgmpSnooping)
+	}
+	if !model.Learning.IsUnknown() && !model.Learning.IsNull() {
+		e.Learning = boolValueToInt64Ptr(model.Learning)
+	}
+	if !model.Mirror.IsUnknown() && !model.Mirror.IsNull() {
+		e.Mirror = boolValueToInt64Ptr(model.Mirror)
+	}
+	if !model.Name.IsUnknown() && !model.Name.IsNull() {
+		e.Name = stringValueToPtr(model.Name)
+	}
+	if !model.PortIsolation.IsUnknown() && !model.PortIsolation.IsNull() {
+		e.PortIsolation = boolValueToInt64Ptr(model.PortIsolation)
+	}
+}
+
+func findVlan(v switchos.Vlan, vlanID int64) int {
+	for i := range v {
+		if v[i].VlanId != nil && *v[i].VlanId == vlanID {
+			return i
+		}
+	}
+	return -1
+}
+
+func (r *vlanResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var model vlanResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	vlanID := model.VlanId.ValueInt64()
+
+	r.client.mu.Lock()
+	defer r.client.mu.Unlock()
+
+	v, err := r.client.client.GetVlan(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read VLAN table", err.Error())
+		return
+	}
+
+	if findVlan(v, vlanID) != -1 {
+		resp.Diagnostics.AddError("VLAN already exists", fmt.Sprintf("VLAN %d already exists in the device's VLAN table", vlanID))
+		return
+	}
+
+	entry := switchos.VlanEntry{VlanId: &vlanID}
+	vlanEntryApplyPlan(&entry, &model)
+	v = append(v, entry)
+
+	if err := r.client.client.PutVlan(ctx, v); err != nil {
+		resp.Diagnostics.AddError("Unable to create VLAN", err.Error())
+		return
+	}
+
+	v, err = r.client.client.GetVlan(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read back VLAN table", err.Error())
+		return
+	}
+	idx := findVlan(v, vlanID)
+	if idx == -1 {
+		resp.Diagnostics.AddError("VLAN missing after create", fmt.Sprintf("VLAN %d was not found after creation", vlanID))
+		return
+	}
+	vlanModelFromEntry(&model, &v[idx])
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
+}
+
+func (r *vlanResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var model vlanResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	vlanID := model.VlanId.ValueInt64()
+
+	r.client.mu.Lock()
+	v, err := r.client.client.GetVlan(ctx)
+	r.client.mu.Unlock()
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read VLAN table", err.Error())
+		return
+	}
+
+	idx := findVlan(v, vlanID)
+	if idx == -1 {
+		resp.State.RemoveResource(ctx)
+		return
+	}
+	vlanModelFromEntry(&model, &v[idx])
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
+}
+
+func (r *vlanResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var model vlanResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	vlanID := model.VlanId.ValueInt64()
+
+	r.client.mu.Lock()
+	defer r.client.mu.Unlock()
+
+	v, err := r.client.client.GetVlan(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read VLAN table", err.Error())
+		return
+	}
+
+	idx := findVlan(v, vlanID)
+	if idx == -1 {
+		resp.Diagnostics.AddError("VLAN not found", fmt.Sprintf("VLAN %d was not found in the device's VLAN table", vlanID))
+		return
+	}
+	vlanEntryApplyPlan(&v[idx], &model)
+
+	if err := r.client.client.PutVlan(ctx, v); err != nil {
+		resp.Diagnostics.AddError("Unable to update VLAN", err.Error())
+		return
+	}
+
+	v, err = r.client.client.GetVlan(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read back VLAN table", err.Error())
+		return
+	}
+	idx = findVlan(v, vlanID)
+	if idx == -1 {
+		resp.Diagnostics.AddError("VLAN missing after update", fmt.Sprintf("VLAN %d was not found after update", vlanID))
+		return
+	}
+	vlanModelFromEntry(&model, &v[idx])
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
+}
+
+func (r *vlanResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var model vlanResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	vlanID := model.VlanId.ValueInt64()
+
+	r.client.mu.Lock()
+	defer r.client.mu.Unlock()
+
+	v, err := r.client.client.GetVlan(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read VLAN table", err.Error())
+		return
+	}
+
+	idx := findVlan(v, vlanID)
+	if idx == -1 {
+		// Already gone.
+		return
+	}
+	v = append(v[:idx], v[idx+1:]...)
+
+	if err := r.client.client.PutVlan(ctx, v); err != nil {
+		resp.Diagnostics.AddError("Unable to delete VLAN", err.Error())
+		return
+	}
+}
+
+func (r *vlanResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	id, err := strconv.ParseInt(req.ID, 10, 64)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import ID", fmt.Sprintf("expected a numeric VLAN ID, got %q: %v", req.ID, err))
+		return
+	}
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("vlan_id"), id)...)
+}
