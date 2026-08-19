@@ -2,7 +2,7 @@
 
 A Terraform provider for MikroTik SwOS switches (CSS106, CSS318, CSS328,
 CSS354, CSS610 families), built on top of the unified
-[switchos-client](../switchos-client) Go client. The provider auto-detects
+[switchos-client](https://github.com/becloudless/switchos-client) Go client. The provider auto-detects
 which board it's talking to and exposes a single, board-independent set of
 resources; fields not supported by the connected board read back as `null`.
 
