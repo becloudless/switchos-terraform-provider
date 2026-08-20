@@ -38,6 +38,28 @@ always exist on the device; destroying them only forgets them in Terraform
 state; it does not reset the device. `switchos_vlan` performs a real
 create/delete of the VLAN table entry.
 
+## Testing
+
+Unit build/vet only need `go build ./...` / `go vet ./...` (no real
+device required).
+
+Acceptance tests (`internal/provider/*_acc_test.go`) validate the
+provider end-to-end against a real MikroTik SwOS device. They're gated
+behind the standard `TF_ACC` env var and are skipped entirely (not
+failed) if unset or if the device is unreachable:
+
+```sh
+TF_ACC=1 go test ./internal/provider/... -run TestAcc -v
+```
+
+By default they target `192.168.88.3` with user `admin` / blank
+password; override with `SWITCHOS_TEST_HOST`, `SWITCHOS_TEST_USERNAME`,
+`SWITCHOS_TEST_PASSWORD`. `TestAccProvider_RealDevice` is non-mutating:
+it reads the device's current `switchos_sys` identity first and applies
+a config that reasserts that same value, so a successful run leaves the
+device's configuration unchanged.
+
+
 ### Example
 
 ```hcl
