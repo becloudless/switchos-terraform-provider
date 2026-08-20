@@ -48,7 +48,7 @@ func (r *vlanResource) Metadata(_ context.Context, req resource.MetadataRequest,
 
 func (r *vlanResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Manages one entry of the device's VLAN table. `members`/`learning`/`mirror`/`name`/`port_isolation` are not supported on every board (css106p in particular only supports `igmp_snooping`) - unsupported fields read back as null.",
+		MarkdownDescription: "Manages one entry of the device's VLAN table. `members`/`igmp_snooping`/`learning`/`mirror`/`name`/`port_isolation` are not supported on every board (css106p in particular supports none of them - its VLAN entries only have `vid`, a per-port array `prt`, and `ivl`, none of which are exposed by this resource yet) - unsupported fields read back as null.",
 		Attributes: map[string]schema.Attribute{
 			"vlan_id": schema.Int64Attribute{
 				MarkdownDescription: "VLAN ID. Must be unique across the table.",
@@ -62,7 +62,7 @@ func (r *vlanResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"igmp_snooping": schema.BoolAttribute{
-				MarkdownDescription: "Enable IGMP snooping for this VLAN. Supported on every board.",
+				MarkdownDescription: "Enable IGMP snooping for this VLAN. Not supported on css106p (its VLAN entries have no `igmp` field at all).",
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
