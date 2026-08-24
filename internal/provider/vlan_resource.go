@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -34,7 +35,7 @@ func NewVlanResource() resource.Resource {
 
 type vlanResourceModel struct {
 	VlanId        types.Int64  `tfsdk:"vlan_id"`
-	Members       types.Int64  `tfsdk:"members"`
+	Members       types.List   `tfsdk:"members"`
 	IgmpSnooping  types.Bool   `tfsdk:"igmp_snooping"`
 	Learning      types.Bool   `tfsdk:"learning"`
 	Mirror        types.Bool   `tfsdk:"mirror"`
@@ -55,11 +56,12 @@ func (r *vlanResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Required:            true,
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.RequiresReplace()},
 			},
-			"members": schema.Int64Attribute{
-				MarkdownDescription: "Bit-packed port membership mask (bit 0 = port 1). Not supported on css106p.",
+			"members": schema.ListAttribute{
+				ElementType:         types.BoolType,
+				MarkdownDescription: "Per-port membership mask, one entry per physical port (index 0 = port 1). Not supported on css106p.",
 				Optional:            true,
 				Computed:            true,
-				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 			},
 			"igmp_snooping": schema.BoolAttribute{
 				MarkdownDescription: "Enable IGMP snooping for this VLAN. Not supported on css106p (its VLAN entries have no `igmp` field at all).",
@@ -109,32 +111,32 @@ func (r *vlanResource) Configure(_ context.Context, req resource.ConfigureReques
 
 func vlanModelFromEntry(model *vlanResourceModel, e *switchos.VlanEntry) {
 	model.VlanId = int64PtrToValue(e.VlanId)
-	model.Members = int64PtrToValue(e.Members)
-	model.IgmpSnooping = int64PtrToBoolValue(e.IgmpSnooping)
-	model.Learning = int64PtrToBoolValue(e.Learning)
-	model.Mirror = int64PtrToBoolValue(e.Mirror)
+	model.Members = boolSlicePtrToValue(e.Members)
+	model.IgmpSnooping = boolPtrToValue(e.IgmpSnooping)
+	model.Learning = boolPtrToValue(e.Learning)
+	model.Mirror = boolPtrToValue(e.Mirror)
 	model.Name = stringPtrToValue(e.Name)
-	model.PortIsolation = int64PtrToBoolValue(e.PortIsolation)
+	model.PortIsolation = boolPtrToValue(e.PortIsolation)
 }
 
 func vlanEntryApplyPlan(e *switchos.VlanEntry, model *vlanResourceModel) {
 	if !model.Members.IsUnknown() && !model.Members.IsNull() {
-		e.Members = int64ValueToPtr(model.Members)
+		e.Members = boolSliceValueToPtr(model.Members)
 	}
 	if !model.IgmpSnooping.IsUnknown() && !model.IgmpSnooping.IsNull() {
-		e.IgmpSnooping = boolValueToInt64Ptr(model.IgmpSnooping)
+		e.IgmpSnooping = boolValueToPtr(model.IgmpSnooping)
 	}
 	if !model.Learning.IsUnknown() && !model.Learning.IsNull() {
-		e.Learning = boolValueToInt64Ptr(model.Learning)
+		e.Learning = boolValueToPtr(model.Learning)
 	}
 	if !model.Mirror.IsUnknown() && !model.Mirror.IsNull() {
-		e.Mirror = boolValueToInt64Ptr(model.Mirror)
+		e.Mirror = boolValueToPtr(model.Mirror)
 	}
 	if !model.Name.IsUnknown() && !model.Name.IsNull() {
 		e.Name = stringValueToPtr(model.Name)
 	}
 	if !model.PortIsolation.IsUnknown() && !model.PortIsolation.IsNull() {
-		e.PortIsolation = boolValueToInt64Ptr(model.PortIsolation)
+		e.PortIsolation = boolValueToPtr(model.PortIsolation)
 	}
 }
 

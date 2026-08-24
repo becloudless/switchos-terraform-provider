@@ -230,11 +230,11 @@ func sysModelFromSys(model *sysResourceModel, s *switchos.Sys) {
 	model.AddressAcquisition = stringEnumPtrToValue(s.AddressAcquisition)
 	model.BridgePriorityHex = int64PtrToValue(s.BridgePriorityHex)
 	model.PortCostMode = stringEnumPtrToValue(s.PortCostMode)
-	model.IgmpSnooping = int64PtrToBoolValue(s.IgmpSnooping)
-	model.IgmpQuerier = int64PtrToBoolValue(s.IgmpQuerier)
+	model.IgmpSnooping = boolPtrToValue(s.IgmpSnooping)
+	model.IgmpQuerier = boolPtrToValue(s.IgmpQuerier)
 	model.IgmpFastLeave = int64PtrToValue(s.IgmpFastLeave)
 	model.IgmpVersion = stringEnumPtrToValue(s.IgmpVersion)
-	model.ForwardReservedMulticast = int64PtrToBoolValue(s.ForwardReservedMulticast)
+	model.ForwardReservedMulticast = boolPtrToValue(s.ForwardReservedMulticast)
 	model.AllowFromPorts = int64PtrToValue(s.AllowFromPorts)
 	model.AllowFromAddress = stringPtrToValue(s.AllowFromAddress)
 	model.AllowFromPrefixLen = int64PtrToValue(s.AllowFromPrefixLen)
@@ -259,10 +259,10 @@ func sysApplyPlan(s *switchos.Sys, model *sysResourceModel) {
 		s.PortCostMode = stringValueToEnumPtr[switchos.PortCostMode](model.PortCostMode)
 	}
 	if !model.IgmpSnooping.IsUnknown() && !model.IgmpSnooping.IsNull() {
-		s.IgmpSnooping = boolValueToInt64Ptr(model.IgmpSnooping)
+		s.IgmpSnooping = boolValueToPtr(model.IgmpSnooping)
 	}
 	if !model.IgmpQuerier.IsUnknown() && !model.IgmpQuerier.IsNull() {
-		s.IgmpQuerier = boolValueToInt64Ptr(model.IgmpQuerier)
+		s.IgmpQuerier = boolValueToPtr(model.IgmpQuerier)
 	}
 	if !model.IgmpFastLeave.IsUnknown() && !model.IgmpFastLeave.IsNull() {
 		s.IgmpFastLeave = int64ValueToPtr(model.IgmpFastLeave)
@@ -271,7 +271,7 @@ func sysApplyPlan(s *switchos.Sys, model *sysResourceModel) {
 		s.IgmpVersion = stringValueToEnumPtr[switchos.IgmpVersion](model.IgmpVersion)
 	}
 	if !model.ForwardReservedMulticast.IsUnknown() && !model.ForwardReservedMulticast.IsNull() {
-		s.ForwardReservedMulticast = boolValueToInt64Ptr(model.ForwardReservedMulticast)
+		s.ForwardReservedMulticast = boolValueToPtr(model.ForwardReservedMulticast)
 	}
 	if !model.AllowFromPorts.IsUnknown() && !model.AllowFromPorts.IsNull() {
 		s.AllowFromPorts = int64ValueToPtr(model.AllowFromPorts)

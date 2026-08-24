@@ -72,24 +72,6 @@ func int64ValueToPtr(v types.Int64) *int64 {
 	return &n
 }
 
-func int64PtrToBoolValue(p *int64) types.Bool {
-	if p == nil {
-		return types.BoolNull()
-	}
-	return types.BoolValue(*p != 0)
-}
-
-func boolValueToInt64Ptr(v types.Bool) *int64 {
-	if v.IsNull() || v.IsUnknown() {
-		return nil
-	}
-	var n int64
-	if v.ValueBool() {
-		n = 1
-	}
-	return &n
-}
-
 func stringPtrToValue(p *string) types.String {
 	if p == nil {
 		return types.StringNull()
@@ -103,6 +85,66 @@ func stringValueToPtr(v types.String) *string {
 	}
 	s := v.ValueString()
 	return &s
+}
+
+func boolPtrToValue(p *bool) types.Bool {
+	if p == nil {
+		return types.BoolNull()
+	}
+	return types.BoolValue(*p)
+}
+
+func boolValueToPtr(v types.Bool) *bool {
+	if v.IsNull() || v.IsUnknown() {
+		return nil
+	}
+	b := v.ValueBool()
+	return &b
+}
+
+func int32PtrToValue(p *int32) types.Int64 {
+	if p == nil {
+		return types.Int64Null()
+	}
+	return types.Int64Value(int64(*p))
+}
+
+func int32ValueToPtr(v types.Int64) *int32 {
+	if v.IsNull() || v.IsUnknown() {
+		return nil
+	}
+	n := int32(v.ValueInt64())
+	return &n
+}
+
+// -- *[]bool (per-port flag array) <-> tfsdk.List(BoolType) conversion helpers --
+
+// boolSlicePtrToValue converts a device-reported per-port bool slice
+// (nil if the device doesn't support this field) to a tfsdk bool list.
+func boolSlicePtrToValue(p *[]bool) types.List {
+	if p == nil {
+		return types.ListNull(types.BoolType)
+	}
+	elems := make([]attr.Value, len(*p))
+	for i, b := range *p {
+		elems[i] = types.BoolValue(b)
+	}
+	return types.ListValueMust(types.BoolType, elems)
+}
+
+// boolSliceValueToPtr converts a config/plan bool list back to a
+// *[]bool. Returns nil if v is null/unknown (field left unset).
+func boolSliceValueToPtr(v types.List) *[]bool {
+	if v.IsNull() || v.IsUnknown() {
+		return nil
+	}
+	out := make([]bool, len(v.Elements()))
+	for i, e := range v.Elements() {
+		if b, ok := e.(types.Bool); ok {
+			out[i] = b.ValueBool()
+		}
+	}
+	return &out
 }
 
 // -- generic string-backed enum (switchos.AddressAcquisition, switchos.LinkSpeed, ...) <-> tfsdk value conversion helpers --
@@ -168,28 +210,6 @@ func requireValidEnumValue[T ~string](resp *resource.ModifyPlanResponse, board s
 	)
 }
 
-// -- bit-packed port mask helpers (bit 0 = port 1, LSB first) --
-
-func bitGet(mask *int64, i int) bool {
-	if mask == nil {
-		return false
-	}
-	return (*mask>>uint(i))&1 != 0
-}
-
-func bitSet(mask *int64, i int, val bool) int64 {
-	var m int64
-	if mask != nil {
-		m = *mask
-	}
-	if val {
-		m |= 1 << uint(i)
-	} else {
-		m &^= 1 << uint(i)
-	}
-	return m
-}
-
 // -- per-port array helpers (0-based index) --
 
 func arrayGet[T any](p *[]T, i int) *T {
@@ -225,4 +245,14 @@ func arrayLen[T any](ps ...*[]T) int {
 		}
 	}
 	return n
+}
+
+// poePortAt returns a pointer to poe.Ports[idx] if poe is non-nil (a
+// nil poe means the board has no PoE hardware at all - see
+// switchos.Client.GetPoe) and idx is in range, else nil.
+func poePortAt(poe *switchos.Poe, idx int) *switchos.PoePort {
+	if poe == nil || idx < 0 || idx >= len(poe.Ports) {
+		return nil
+	}
+	return &poe.Ports[idx]
 }

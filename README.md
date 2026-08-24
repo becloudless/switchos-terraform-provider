@@ -31,7 +31,10 @@ provider "switchos" {
 - `switchos_snmp` — device-wide SNMP settings. Singleton.
 - `switchos_vlan` — one entry of the VLAN table, keyed by `vlan_id`.
 - `switchos_port` — per-port link configuration, keyed by 1-based `port`
-  number.
+  number. Also manages per-port PoE (`poe_out`, `poe_priority`,
+  `poe_voltage_level`, `poe_lldp_enabled`) on boards with PoE hardware
+  (css610pi/css328p/css354); all `poe_*` fields read back as `null` on
+  boards without PoE hardware.
 
 `switchos_sys`, `switchos_snmp`, and `switchos_port` manage settings that
 always exist on the device; destroying them only forgets them in Terraform
@@ -108,12 +111,19 @@ resource "switchos_vlan" "guest" {
   vlan_id       = 20
   igmp_snooping = true
   name          = "guest" # css318g/css328p/css354 only
+  members       = [true, true, false, false, false, false, false, false, false, false]
 }
 
 resource "switchos_port" "port1" {
   port    = 1
   enabled = true
   name    = "uplink"
+}
+
+resource "switchos_port" "port2" {
+  port     = 2
+  enabled  = true
+  poe_out  = "auto" # css610pi/css328p/css354 only
 }
 ```
 
@@ -127,6 +137,8 @@ resource "switchos_port" "port1" {
 - Enum-valued fields (e.g. `address_acquisition`, `port_cost_mode`,
   `igmp_version`, `speed_control`) are exposed as human-readable, validated
   strings backed by switchos-client's canonical enum types - not raw wire
-  integers. Bit-packed port masks are still exposed as-is. See each
-  attribute's description and the corresponding board's openapi.json for
-  exact value meanings.
+  integers. Per-port flag fields that used to be raw bit-packed integers
+  (e.g. `switchos_vlan`'s `members`) are exposed as a list of bool, one
+  entry per physical port (index 0 = port 1), not a raw bitmask integer.
+  See each attribute's description and the corresponding board's
+  openapi.json for exact value meanings.

@@ -91,7 +91,7 @@ func (r *snmpResource) Configure(_ context.Context, req resource.ConfigureReques
 
 func snmpModelFromSnmp(model *snmpResourceModel, s *switchos.Snmp) {
 	model.Id = types.StringValue("snmp")
-	model.Enabled = int64PtrToBoolValue(s.Enabled)
+	model.Enabled = boolPtrToValue(s.Enabled)
 	model.Community = stringPtrToValue(s.Community)
 	model.ContactInfo = stringPtrToValue(s.ContactInfo)
 	model.Location = stringPtrToValue(s.Location)
@@ -99,7 +99,7 @@ func snmpModelFromSnmp(model *snmpResourceModel, s *switchos.Snmp) {
 
 func snmpApplyPlan(s *switchos.Snmp, model *snmpResourceModel) {
 	if !model.Enabled.IsUnknown() && !model.Enabled.IsNull() {
-		s.Enabled = boolValueToInt64Ptr(model.Enabled)
+		s.Enabled = boolValueToPtr(model.Enabled)
 	}
 	if !model.Community.IsUnknown() && !model.Community.IsNull() {
 		s.Community = stringValueToPtr(model.Community)
