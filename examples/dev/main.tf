@@ -22,13 +22,13 @@ resource "switchos_sys" "test" {
   # with the non-null value Terraform planned. Left here as reference
   # for boards that DO support them (css610pi/css610g/css328p/css354).
   # static_ip_address          = "192.168.88.3"
-  # address_acquisition        = 0 # 0=DHCP with fallback, 1=static, 2=DHCP only
+  # address_acquisition        = "dhcp_with_fallback" # one of: dhcp_with_fallback, static, dhcp_only
   # bridge_priority_hex        = 32768
-  # port_cost_mode             = 0 # 0=short, 1=long
+  # port_cost_mode             = "short" # one of: short, long
   # igmp_snooping              = true
   # igmp_querier               = false
   # igmp_fast_leave            = 0 # bit-packed port mask, bit 0 = port 1
-  # igmp_version               = 1 # 0=v2, 1=v3
+  # igmp_version               = "v3" # one of: v2, v3
   # forward_reserved_multicast = false
 
   # These ARE supported on css106p:
@@ -70,7 +70,7 @@ resource "switchos_port" "test" {
   enabled          = false
   auto_negotiation = true
   full_duplex      = true
-  speed_control    = 0 # raw wire enum, board-specific meaning
+  speed_control    = "10M" # board-specific set of valid speed strings, e.g. 10M/100M/1G/2.5G/5G/10G/40G
 #   name = "uplink" # css610pi/css610g/css318g/css328p/css354 only
   # speed is computed-only, cannot be set
 }

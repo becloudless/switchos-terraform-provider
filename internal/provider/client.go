@@ -105,6 +105,69 @@ func stringValueToPtr(v types.String) *string {
 	return &s
 }
 
+// -- generic string-backed enum (switchos.AddressAcquisition, switchos.LinkSpeed, ...) <-> tfsdk value conversion helpers --
+
+// stringEnumPtrToValue converts a device-reported enum value (nil if
+// the device doesn't support this field) to its string representation.
+func stringEnumPtrToValue[T ~string](p *T) types.String {
+	if p == nil {
+		return types.StringNull()
+	}
+	return types.StringValue(string(*p))
+}
+
+// stringValueToEnumPtr converts a config/plan string value back to an
+// enum pointer. Returns nil if v is null/unknown (field left unset).
+func stringValueToEnumPtr[T ~string](v types.String) *T {
+	if v.IsNull() || v.IsUnknown() {
+		return nil
+	}
+	t := T(v.ValueString())
+	return &t
+}
+
+// toStrings converts a slice of string-backed enum values (e.g. from
+// switchos.AllAddressAcquisitions()) to plain strings, for use with
+// stringvalidator.OneOf and in error messages.
+func toStrings[T ~string](vs []T) []string {
+	out := make([]string, len(vs))
+	for i, v := range vs {
+		out[i] = string(v)
+	}
+	return out
+}
+
+// requireValidEnumValue adds a plan-time, attribute-scoped error if
+// configValue is set to a value that isn't in valid (e.g. "40G" on a
+// board whose speed_control only goes up to "1G"). An empty/nil valid
+// slice means there's no known board-specific table, so validation is
+// skipped (schema-level OneOf already covers the general case). Unlike
+// requireSupported (which checks whether a FIELD exists at all on this
+// device), this checks whether a specific VALUE is meaningful for this
+// board once the field is known to exist.
+func requireValidEnumValue[T ~string](resp *resource.ModifyPlanResponse, board switchos.Board, attrName string, configValue attr.Value, valid []T) {
+	if len(valid) == 0 {
+		return
+	}
+	sv, ok := configValue.(types.String)
+	if !ok || !isSet(sv) {
+		return
+	}
+	for _, e := range valid {
+		if string(e) == sv.ValueString() {
+			return
+		}
+	}
+	resp.Diagnostics.AddAttributeError(
+		path.Root(attrName),
+		"Invalid value for this device",
+		fmt.Sprintf(
+			"%q is not a valid value of %q for this device (board %s). Valid values for this board: %v.",
+			sv.ValueString(), attrName, board, toStrings(valid),
+		),
+	)
+}
+
 // -- bit-packed port mask helpers (bit 0 = port 1, LSB first) --
 
 func bitGet(mask *int64, i int) bool {
@@ -129,7 +192,7 @@ func bitSet(mask *int64, i int, val bool) int64 {
 
 // -- per-port array helpers (0-based index) --
 
-func arrayGetInt32(p *[]int32, i int) *int32 {
+func arrayGet[T any](p *[]T, i int) *T {
 	if p == nil || i < 0 || i >= len(*p) {
 		return nil
 	}
@@ -137,35 +200,16 @@ func arrayGetInt32(p *[]int32, i int) *int32 {
 	return &v
 }
 
-// arraySetInt32 sets index i in *p to val, growing the slice with zero
+// arraySet sets index i in *p to val, growing the slice with zero
 // values if necessary, and returns the (possibly newly allocated) slice.
-func arraySetInt32(p *[]int32, i int, val int32) *[]int32 {
-	var s []int32
+func arraySet[T any](p *[]T, i int, val T) *[]T {
+	var s []T
 	if p != nil {
 		s = *p
 	}
+	var zero T
 	for len(s) <= i {
-		s = append(s, 0)
-	}
-	s[i] = val
-	return &s
-}
-
-func arrayGetString(p *[]string, i int) *string {
-	if p == nil || i < 0 || i >= len(*p) {
-		return nil
-	}
-	v := (*p)[i]
-	return &v
-}
-
-func arraySetString(p *[]string, i int, val string) *[]string {
-	var s []string
-	if p != nil {
-		s = *p
-	}
-	for len(s) <= i {
-		s = append(s, "")
+		s = append(s, zero)
 	}
 	s[i] = val
 	return &s
@@ -173,7 +217,7 @@ func arraySetString(p *[]string, i int, val string) *[]string {
 
 // arrayLen returns the length of the longest of the given slice
 // pointers, treating nil as length 0.
-func arrayLen(ps ...*[]int32) int {
+func arrayLen[T any](ps ...*[]T) int {
 	n := 0
 	for _, p := range ps {
 		if p != nil && len(*p) > n {

@@ -124,7 +124,9 @@ resource "switchos_port" "port1" {
   `switchos_port` read-modify-write the whole table/array under a mutex, to
   avoid concurrent Terraform operations against the same device corrupting
   each other's writes.
-- Raw wire values (enums, bit-packed port masks) are exposed as-is rather
-  than abstracted, matching switchos-client's own design. See each
+- Enum-valued fields (e.g. `address_acquisition`, `port_cost_mode`,
+  `igmp_version`, `speed_control`) are exposed as human-readable, validated
+  strings backed by switchos-client's canonical enum types - not raw wire
+  integers. Bit-packed port masks are still exposed as-is. See each
   attribute's description and the corresponding board's openapi.json for
   exact value meanings.

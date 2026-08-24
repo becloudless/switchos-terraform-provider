@@ -89,10 +89,10 @@ func (r *sysResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"address_acquisition": schema.StringAttribute{
-				MarkdownDescription: "IP address acquisition mode. One of: " + fmt.Sprint(enumLabels(addressAcquisitionEnum)) + ".",
+				MarkdownDescription: "IP address acquisition mode. One of: " + fmt.Sprint(toStrings(switchos.AllAddressAcquisitions())) + ".",
 				Optional:            true,
 				Computed:            true,
-				Validators:          []validator.String{stringvalidator.OneOf(enumLabels(addressAcquisitionEnum)...)},
+				Validators:          []validator.String{stringvalidator.OneOf(toStrings(switchos.AllAddressAcquisitions())...)},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"bridge_priority_hex": schema.Int64Attribute{
@@ -102,10 +102,10 @@ func (r *sysResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"port_cost_mode": schema.StringAttribute{
-				MarkdownDescription: "STP port cost calculation mode. One of: " + fmt.Sprint(enumLabels(portCostModeEnum)) + ".",
+				MarkdownDescription: "STP port cost calculation mode. One of: " + fmt.Sprint(toStrings(switchos.AllPortCostModes())) + ".",
 				Optional:            true,
 				Computed:            true,
-				Validators:          []validator.String{stringvalidator.OneOf(enumLabels(portCostModeEnum)...)},
+				Validators:          []validator.String{stringvalidator.OneOf(toStrings(switchos.AllPortCostModes())...)},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"igmp_snooping": schema.BoolAttribute{
@@ -127,10 +127,10 @@ func (r *sysResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"igmp_version": schema.StringAttribute{
-				MarkdownDescription: "IGMP version. One of: " + fmt.Sprint(enumLabels(igmpVersionEnum)) + ".",
+				MarkdownDescription: "IGMP version. One of: " + fmt.Sprint(toStrings(switchos.AllIgmpVersions())) + ".",
 				Optional:            true,
 				Computed:            true,
-				Validators:          []validator.String{stringvalidator.OneOf(enumLabels(igmpVersionEnum)...)},
+				Validators:          []validator.String{stringvalidator.OneOf(toStrings(switchos.AllIgmpVersions())...)},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"forward_reserved_multicast": schema.BoolAttribute{
@@ -227,13 +227,13 @@ func sysModelFromSys(model *sysResourceModel, s *switchos.Sys) {
 	model.SerialNumber = stringPtrToValue(s.SerialNumber)
 	model.Identity = stringPtrToValue(s.Identity)
 	model.StaticIpAddress = stringPtrToValue(s.StaticIpAddress)
-	model.AddressAcquisition = enumToStringValue(addressAcquisitionEnum, s.AddressAcquisition)
+	model.AddressAcquisition = stringEnumPtrToValue(s.AddressAcquisition)
 	model.BridgePriorityHex = int64PtrToValue(s.BridgePriorityHex)
-	model.PortCostMode = enumToStringValue(portCostModeEnum, s.PortCostMode)
+	model.PortCostMode = stringEnumPtrToValue(s.PortCostMode)
 	model.IgmpSnooping = int64PtrToBoolValue(s.IgmpSnooping)
 	model.IgmpQuerier = int64PtrToBoolValue(s.IgmpQuerier)
 	model.IgmpFastLeave = int64PtrToValue(s.IgmpFastLeave)
-	model.IgmpVersion = enumToStringValue(igmpVersionEnum, s.IgmpVersion)
+	model.IgmpVersion = stringEnumPtrToValue(s.IgmpVersion)
 	model.ForwardReservedMulticast = int64PtrToBoolValue(s.ForwardReservedMulticast)
 	model.AllowFromPorts = int64PtrToValue(s.AllowFromPorts)
 	model.AllowFromAddress = stringPtrToValue(s.AllowFromAddress)
@@ -250,13 +250,13 @@ func sysApplyPlan(s *switchos.Sys, model *sysResourceModel) {
 		s.StaticIpAddress = stringValueToPtr(model.StaticIpAddress)
 	}
 	if !model.AddressAcquisition.IsUnknown() && !model.AddressAcquisition.IsNull() {
-		s.AddressAcquisition = enumFromStringValue(addressAcquisitionEnum, model.AddressAcquisition)
+		s.AddressAcquisition = stringValueToEnumPtr[switchos.AddressAcquisition](model.AddressAcquisition)
 	}
 	if !model.BridgePriorityHex.IsUnknown() && !model.BridgePriorityHex.IsNull() {
 		s.BridgePriorityHex = int64ValueToPtr(model.BridgePriorityHex)
 	}
 	if !model.PortCostMode.IsUnknown() && !model.PortCostMode.IsNull() {
-		s.PortCostMode = enumFromStringValue(portCostModeEnum, model.PortCostMode)
+		s.PortCostMode = stringValueToEnumPtr[switchos.PortCostMode](model.PortCostMode)
 	}
 	if !model.IgmpSnooping.IsUnknown() && !model.IgmpSnooping.IsNull() {
 		s.IgmpSnooping = boolValueToInt64Ptr(model.IgmpSnooping)
@@ -268,7 +268,7 @@ func sysApplyPlan(s *switchos.Sys, model *sysResourceModel) {
 		s.IgmpFastLeave = int64ValueToPtr(model.IgmpFastLeave)
 	}
 	if !model.IgmpVersion.IsUnknown() && !model.IgmpVersion.IsNull() {
-		s.IgmpVersion = enumFromStringValue(igmpVersionEnum, model.IgmpVersion)
+		s.IgmpVersion = stringValueToEnumPtr[switchos.IgmpVersion](model.IgmpVersion)
 	}
 	if !model.ForwardReservedMulticast.IsUnknown() && !model.ForwardReservedMulticast.IsNull() {
 		s.ForwardReservedMulticast = boolValueToInt64Ptr(model.ForwardReservedMulticast)

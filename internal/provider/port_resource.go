@@ -79,10 +79,10 @@ func (r *portResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
 			"speed_control": schema.StringAttribute{
-				MarkdownDescription: "Configured speed; valid values are board-specific (see the board's own openapi.json). One of: " + fmt.Sprint(allSpeedLabels()) + " - but only a subset applies to any given board.",
+				MarkdownDescription: "Configured speed; valid values are board-specific (see the board's own openapi.json). One of: " + fmt.Sprint(toStrings(switchos.AllLinkSpeeds())) + " - but only a subset applies to any given board.",
 				Optional:            true,
 				Computed:            true,
-				Validators:          []validator.String{stringvalidator.OneOf(allSpeedLabels()...)},
+				Validators:          []validator.String{stringvalidator.OneOf(toStrings(switchos.AllLinkSpeeds())...)},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"name": schema.StringAttribute{
@@ -139,9 +139,7 @@ func (r *portResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	requireSupported(resp, board, "speed_control", config.SpeedControl, link.SpeedControl != nil)
 	requireSupported(resp, board, "name", config.Name, link.Name != nil)
 
-	if entries, ok := speedEnumsByBoard[board]; ok {
-		requireValidEnumValue(resp, board, "speed_control", config.SpeedControl, entries)
-	}
+	requireValidEnumValue(resp, board, "speed_control", config.SpeedControl, switchos.ValidLinkSpeeds(board))
 }
 
 // portModelFromLink populates model (except Port, which the caller
@@ -151,9 +149,9 @@ func portModelFromLink(model *portResourceModel, link *switchos.Link, idx int, b
 	model.Enabled = types.BoolValue(bitGet(link.Enabled, idx))
 	model.AutoNegotiation = types.BoolValue(bitGet(link.AutoNegotiation, idx))
 	model.FullDuplex = types.BoolValue(bitGet(link.DuplexControl, idx))
-	model.SpeedControl = enumToStringValue(speedEnumsByBoard[board], arrayGetInt32(link.SpeedControl, idx))
-	model.Name = stringPtrToValue(arrayGetString(link.Name, idx))
-	model.Speed = enumToStringValue(speedEnumsByBoard[board], arrayGetInt32(link.Speed, idx))
+	model.SpeedControl = stringEnumPtrToValue(arrayGet(link.SpeedControl, idx))
+	model.Name = stringPtrToValue(arrayGet(link.Name, idx))
+	model.Speed = stringEnumPtrToValue(arrayGet(link.Speed, idx))
 }
 
 // linkApplyPlan overlays known, non-null port-scoped fields from model
@@ -173,12 +171,12 @@ func linkApplyPlan(link *switchos.Link, idx int, model *portResourceModel, board
 		link.DuplexControl = &v
 	}
 	if !model.SpeedControl.IsUnknown() && !model.SpeedControl.IsNull() {
-		if code := enumFromStringValue(speedEnumsByBoard[board], model.SpeedControl); code != nil {
-			link.SpeedControl = arraySetInt32(link.SpeedControl, idx, *code)
+		if code := stringValueToEnumPtr[switchos.LinkSpeed](model.SpeedControl); code != nil {
+			link.SpeedControl = arraySet(link.SpeedControl, idx, *code)
 		}
 	}
 	if !model.Name.IsUnknown() && !model.Name.IsNull() {
-		link.Name = arraySetString(link.Name, idx, model.Name.ValueString())
+		link.Name = arraySet(link.Name, idx, model.Name.ValueString())
 	}
 }
 
