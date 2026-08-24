@@ -38,6 +38,36 @@ always exist on the device; destroying them only forgets them in Terraform
 state; it does not reset the device. `switchos_vlan` performs a real
 create/delete of the VLAN table entry.
 
+### Board/firmware capability validation
+
+Not every field on every resource is supported by every device: field
+support varies by board, and can even vary by firmware version within
+the same board (some fields declared in a board's API schema are
+absent from a specific device's actual wire responses). Setting a
+field the connected device doesn't support will fail `plan` with an
+explicit error, e.g.:
+
+```
+Error: Field not supported by this device
+
+  with switchos_vlan.test,
+  on main.tf line 10, in resource "switchos_vlan" "test":
+  10:   igmp_snooping = true
+
+"igmp_snooping" is set in the configuration, but this device (board
+CSS106P) does not expose this field - its most recent response did not
+include it. Remove "igmp_snooping" from the configuration for this
+device.
+```
+
+This is derived live from the connected device on every plan (via
+`switchos-client`'s Get* calls) rather than a hardcoded per-board table
+in the provider, so it stays accurate even across firmware variance -
+but it can't catch a field that's unsupported if no comparable data
+exists yet to check against (e.g. an empty VLAN table with no other
+entries to sample from); in that narrow case the field is only caught
+at `apply` time.
+
 ## Testing
 
 Unit build/vet only need `go build ./...` / `go vet ./...` (no real

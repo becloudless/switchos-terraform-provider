@@ -6,6 +6,7 @@ import (
 
 	switchos "github.com/becloudless/switchos-client"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -13,11 +14,13 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 var _ resource.Resource = &sysResource{}
 var _ resource.ResourceWithImportState = &sysResource{}
+var _ resource.ResourceWithModifyPlan = &sysResource{}
 
 // sysResource manages device-wide Sys settings. It's a singleton: the
 // device always has exactly one Sys page, so this resource never
@@ -38,13 +41,13 @@ type sysResourceModel struct {
 
 	Identity                 types.String `tfsdk:"identity"`
 	StaticIpAddress          types.String `tfsdk:"static_ip_address"`
-	AddressAcquisition       types.Int64  `tfsdk:"address_acquisition"`
+	AddressAcquisition       types.String `tfsdk:"address_acquisition"`
 	BridgePriorityHex        types.Int64  `tfsdk:"bridge_priority_hex"`
-	PortCostMode             types.Int64  `tfsdk:"port_cost_mode"`
+	PortCostMode             types.String `tfsdk:"port_cost_mode"`
 	IgmpSnooping             types.Bool   `tfsdk:"igmp_snooping"`
 	IgmpQuerier              types.Bool   `tfsdk:"igmp_querier"`
 	IgmpFastLeave            types.Int64  `tfsdk:"igmp_fast_leave"`
-	IgmpVersion              types.Int64  `tfsdk:"igmp_version"`
+	IgmpVersion              types.String `tfsdk:"igmp_version"`
 	ForwardReservedMulticast types.Bool   `tfsdk:"forward_reserved_multicast"`
 	AllowFromPorts           types.Int64  `tfsdk:"allow_from_ports"`
 	AllowFromAddress         types.String `tfsdk:"allow_from_address"`
@@ -85,11 +88,12 @@ func (r *sysResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Computed:            true,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"address_acquisition": schema.Int64Attribute{
-				MarkdownDescription: "Raw wire enum: 0=DHCP with fallback, 1=static, 2=DHCP only.",
+			"address_acquisition": schema.StringAttribute{
+				MarkdownDescription: "IP address acquisition mode. One of: " + fmt.Sprint(enumLabels(addressAcquisitionEnum)) + ".",
 				Optional:            true,
 				Computed:            true,
-				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+				Validators:          []validator.String{stringvalidator.OneOf(enumLabels(addressAcquisitionEnum)...)},
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"bridge_priority_hex": schema.Int64Attribute{
 				MarkdownDescription: "Bridge priority, hex-encoded raw wire value.",
@@ -97,11 +101,12 @@ func (r *sysResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Computed:            true,
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
-			"port_cost_mode": schema.Int64Attribute{
-				MarkdownDescription: "Raw wire enum: 0=short, 1=long.",
+			"port_cost_mode": schema.StringAttribute{
+				MarkdownDescription: "STP port cost calculation mode. One of: " + fmt.Sprint(enumLabels(portCostModeEnum)) + ".",
 				Optional:            true,
 				Computed:            true,
-				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+				Validators:          []validator.String{stringvalidator.OneOf(enumLabels(portCostModeEnum)...)},
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"igmp_snooping": schema.BoolAttribute{
 				MarkdownDescription: "Enable IGMP snooping.",
@@ -121,11 +126,12 @@ func (r *sysResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Computed:            true,
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
-			"igmp_version": schema.Int64Attribute{
-				MarkdownDescription: "Raw wire enum: 0=v2, 1=v3.",
+			"igmp_version": schema.StringAttribute{
+				MarkdownDescription: "IGMP version. One of: " + fmt.Sprint(enumLabels(igmpVersionEnum)) + ".",
 				Optional:            true,
 				Computed:            true,
-				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+				Validators:          []validator.String{stringvalidator.OneOf(enumLabels(igmpVersionEnum)...)},
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"forward_reserved_multicast": schema.BoolAttribute{
 				MarkdownDescription: "Forward reserved multicast addresses.",
@@ -173,19 +179,61 @@ func (r *sysResource) Configure(_ context.Context, req resource.ConfigureRequest
 	r.client = client
 }
 
+// ModifyPlan rejects, with a clear attribute-scoped error, any field
+// explicitly set in config that the connected device doesn't actually
+// support (see switchos.Sys's nil-field contract). Without this,
+// PutSys would silently drop the field and the post-write read-back
+// would trip Terraform's generic "Provider produced inconsistent
+// result after apply" error instead.
+func (r *sysResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || r.client == nil {
+		return
+	}
+
+	var config sysResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	r.client.mu.Lock()
+	s, err := r.client.client.GetSys(ctx)
+	r.client.mu.Unlock()
+	if err != nil {
+		// Don't fail plan on a transient read error - Create/Update
+		// will surface it clearly if it persists.
+		return
+	}
+	board := r.client.client.Board()
+
+	requireSupported(resp, board, "static_ip_address", config.StaticIpAddress, s.StaticIpAddress != nil)
+	requireSupported(resp, board, "address_acquisition", config.AddressAcquisition, s.AddressAcquisition != nil)
+	requireSupported(resp, board, "bridge_priority_hex", config.BridgePriorityHex, s.BridgePriorityHex != nil)
+	requireSupported(resp, board, "port_cost_mode", config.PortCostMode, s.PortCostMode != nil)
+	requireSupported(resp, board, "igmp_snooping", config.IgmpSnooping, s.IgmpSnooping != nil)
+	requireSupported(resp, board, "igmp_querier", config.IgmpQuerier, s.IgmpQuerier != nil)
+	requireSupported(resp, board, "igmp_fast_leave", config.IgmpFastLeave, s.IgmpFastLeave != nil)
+	requireSupported(resp, board, "igmp_version", config.IgmpVersion, s.IgmpVersion != nil)
+	requireSupported(resp, board, "forward_reserved_multicast", config.ForwardReservedMulticast, s.ForwardReservedMulticast != nil)
+	requireSupported(resp, board, "allow_from_ports", config.AllowFromPorts, s.AllowFromPorts != nil)
+	requireSupported(resp, board, "allow_from_address", config.AllowFromAddress, s.AllowFromAddress != nil)
+	requireSupported(resp, board, "allow_from_prefix_len", config.AllowFromPrefixLen, s.AllowFromPrefixLen != nil)
+	requireSupported(resp, board, "allow_from_vlan", config.AllowFromVlan, s.AllowFromVlan != nil)
+}
+
 func sysModelFromSys(model *sysResourceModel, s *switchos.Sys) {
 	model.Id = types.StringValue("sys")
 	model.MacAddress = stringPtrToValue(s.MacAddress)
 	model.SerialNumber = stringPtrToValue(s.SerialNumber)
 	model.Identity = stringPtrToValue(s.Identity)
 	model.StaticIpAddress = stringPtrToValue(s.StaticIpAddress)
-	model.AddressAcquisition = int32PtrToValue(s.AddressAcquisition)
+	model.AddressAcquisition = enumToStringValue(addressAcquisitionEnum, s.AddressAcquisition)
 	model.BridgePriorityHex = int64PtrToValue(s.BridgePriorityHex)
-	model.PortCostMode = int32PtrToValue(s.PortCostMode)
+	model.PortCostMode = enumToStringValue(portCostModeEnum, s.PortCostMode)
 	model.IgmpSnooping = int64PtrToBoolValue(s.IgmpSnooping)
 	model.IgmpQuerier = int64PtrToBoolValue(s.IgmpQuerier)
 	model.IgmpFastLeave = int64PtrToValue(s.IgmpFastLeave)
-	model.IgmpVersion = int32PtrToValue(s.IgmpVersion)
+	model.IgmpVersion = enumToStringValue(igmpVersionEnum, s.IgmpVersion)
 	model.ForwardReservedMulticast = int64PtrToBoolValue(s.ForwardReservedMulticast)
 	model.AllowFromPorts = int64PtrToValue(s.AllowFromPorts)
 	model.AllowFromAddress = stringPtrToValue(s.AllowFromAddress)
@@ -202,13 +250,13 @@ func sysApplyPlan(s *switchos.Sys, model *sysResourceModel) {
 		s.StaticIpAddress = stringValueToPtr(model.StaticIpAddress)
 	}
 	if !model.AddressAcquisition.IsUnknown() && !model.AddressAcquisition.IsNull() {
-		s.AddressAcquisition = int64ValueToInt32Ptr(model.AddressAcquisition)
+		s.AddressAcquisition = enumFromStringValue(addressAcquisitionEnum, model.AddressAcquisition)
 	}
 	if !model.BridgePriorityHex.IsUnknown() && !model.BridgePriorityHex.IsNull() {
 		s.BridgePriorityHex = int64ValueToPtr(model.BridgePriorityHex)
 	}
 	if !model.PortCostMode.IsUnknown() && !model.PortCostMode.IsNull() {
-		s.PortCostMode = int64ValueToInt32Ptr(model.PortCostMode)
+		s.PortCostMode = enumFromStringValue(portCostModeEnum, model.PortCostMode)
 	}
 	if !model.IgmpSnooping.IsUnknown() && !model.IgmpSnooping.IsNull() {
 		s.IgmpSnooping = boolValueToInt64Ptr(model.IgmpSnooping)
@@ -220,7 +268,7 @@ func sysApplyPlan(s *switchos.Sys, model *sysResourceModel) {
 		s.IgmpFastLeave = int64ValueToPtr(model.IgmpFastLeave)
 	}
 	if !model.IgmpVersion.IsUnknown() && !model.IgmpVersion.IsNull() {
-		s.IgmpVersion = int64ValueToInt32Ptr(model.IgmpVersion)
+		s.IgmpVersion = enumFromStringValue(igmpVersionEnum, model.IgmpVersion)
 	}
 	if !model.ForwardReservedMulticast.IsUnknown() && !model.ForwardReservedMulticast.IsNull() {
 		s.ForwardReservedMulticast = boolValueToInt64Ptr(model.ForwardReservedMulticast)

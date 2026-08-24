@@ -7,6 +7,7 @@ import (
 
 	switchos "github.com/becloudless/switchos-client"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -14,11 +15,13 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 var _ resource.Resource = &portResource{}
 var _ resource.ResourceWithImportState = &portResource{}
+var _ resource.ResourceWithModifyPlan = &portResource{}
 
 // portResource manages the per-port link configuration of one physical
 // port. The underlying SwOS API replaces the entire per-port
@@ -39,9 +42,9 @@ type portResourceModel struct {
 	Enabled         types.Bool   `tfsdk:"enabled"`
 	AutoNegotiation types.Bool   `tfsdk:"auto_negotiation"`
 	FullDuplex      types.Bool   `tfsdk:"full_duplex"`
-	SpeedControl    types.Int64  `tfsdk:"speed_control"`
+	SpeedControl    types.String `tfsdk:"speed_control"`
 	Name            types.String `tfsdk:"name"`
-	Speed           types.Int64  `tfsdk:"speed"`
+	Speed           types.String `tfsdk:"speed"`
 }
 
 func (r *portResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -75,11 +78,12 @@ func (r *portResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Computed:            true,
 				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 			},
-			"speed_control": schema.Int64Attribute{
-				MarkdownDescription: "Raw wire enum for the configured speed; meaning is board-specific, see the board's own openapi.json.",
+			"speed_control": schema.StringAttribute{
+				MarkdownDescription: "Configured speed; valid values are board-specific (see the board's own openapi.json). One of: " + fmt.Sprint(allSpeedLabels()) + " - but only a subset applies to any given board.",
 				Optional:            true,
 				Computed:            true,
-				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+				Validators:          []validator.String{stringvalidator.OneOf(allSpeedLabels()...)},
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"name": schema.StringAttribute{
 				MarkdownDescription: "Port name/label.",
@@ -87,8 +91,8 @@ func (r *portResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Computed:            true,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"speed": schema.Int64Attribute{
-				MarkdownDescription: "Read-only raw wire enum for the current negotiated speed.",
+			"speed": schema.StringAttribute{
+				MarkdownDescription: "Read-only current negotiated speed; meaning is board-specific, see speed_control.",
 				Computed:            true,
 			},
 		},
@@ -107,20 +111,55 @@ func (r *portResource) Configure(_ context.Context, req resource.ConfigureReques
 	r.client = client
 }
 
+// ModifyPlan rejects, with a clear attribute-scoped error, any field
+// explicitly set in config that this device doesn't actually support
+// (see switchos.Link's nil-field contract).
+func (r *portResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || r.client == nil {
+		return
+	}
+
+	var config portResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	r.client.mu.Lock()
+	link, err := r.client.client.GetLink(ctx)
+	r.client.mu.Unlock()
+	if err != nil {
+		return
+	}
+	board := r.client.client.Board()
+
+	requireSupported(resp, board, "enabled", config.Enabled, link.Enabled != nil)
+	requireSupported(resp, board, "auto_negotiation", config.AutoNegotiation, link.AutoNegotiation != nil)
+	requireSupported(resp, board, "full_duplex", config.FullDuplex, link.DuplexControl != nil)
+	requireSupported(resp, board, "speed_control", config.SpeedControl, link.SpeedControl != nil)
+	requireSupported(resp, board, "name", config.Name, link.Name != nil)
+
+	if entries, ok := speedEnumsByBoard[board]; ok {
+		requireValidEnumValue(resp, board, "speed_control", config.SpeedControl, entries)
+	}
+}
+
 // portModelFromLink populates model (except Port, which the caller
-// already knows) from index idx (0-based) of link.
-func portModelFromLink(model *portResourceModel, link *switchos.Link, idx int) {
+// already knows) from index idx (0-based) of link. board selects
+// which speed_control/speed code<->label table to use.
+func portModelFromLink(model *portResourceModel, link *switchos.Link, idx int, board switchos.Board) {
 	model.Enabled = types.BoolValue(bitGet(link.Enabled, idx))
 	model.AutoNegotiation = types.BoolValue(bitGet(link.AutoNegotiation, idx))
 	model.FullDuplex = types.BoolValue(bitGet(link.DuplexControl, idx))
-	model.SpeedControl = int32PtrToValue(arrayGetInt32(link.SpeedControl, idx))
+	model.SpeedControl = enumToStringValue(speedEnumsByBoard[board], arrayGetInt32(link.SpeedControl, idx))
 	model.Name = stringPtrToValue(arrayGetString(link.Name, idx))
-	model.Speed = int32PtrToValue(arrayGetInt32(link.Speed, idx))
+	model.Speed = enumToStringValue(speedEnumsByBoard[board], arrayGetInt32(link.Speed, idx))
 }
 
 // linkApplyPlan overlays known, non-null port-scoped fields from model
-// onto link at index idx (0-based).
-func linkApplyPlan(link *switchos.Link, idx int, model *portResourceModel) {
+// onto link at index idx (0-based). board selects which speed_control
+// code<->label table to use.
+func linkApplyPlan(link *switchos.Link, idx int, model *portResourceModel, board switchos.Board) {
 	if !model.Enabled.IsUnknown() && !model.Enabled.IsNull() {
 		v := bitSet(link.Enabled, idx, model.Enabled.ValueBool())
 		link.Enabled = &v
@@ -134,7 +173,9 @@ func linkApplyPlan(link *switchos.Link, idx int, model *portResourceModel) {
 		link.DuplexControl = &v
 	}
 	if !model.SpeedControl.IsUnknown() && !model.SpeedControl.IsNull() {
-		link.SpeedControl = arraySetInt32(link.SpeedControl, idx, int32(model.SpeedControl.ValueInt64()))
+		if code := enumFromStringValue(speedEnumsByBoard[board], model.SpeedControl); code != nil {
+			link.SpeedControl = arraySetInt32(link.SpeedControl, idx, *code)
+		}
 	}
 	if !model.Name.IsUnknown() && !model.Name.IsNull() {
 		link.Name = arraySetString(link.Name, idx, model.Name.ValueString())
@@ -158,12 +199,13 @@ func (r *portResource) Create(ctx context.Context, req resource.CreateRequest, r
 	r.client.mu.Lock()
 	defer r.client.mu.Unlock()
 
+	board := r.client.client.Board()
 	link, err := r.client.client.GetLink(ctx)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to read port configuration", err.Error())
 		return
 	}
-	linkApplyPlan(link, idx, &model)
+	linkApplyPlan(link, idx, &model, board)
 	if err := r.client.client.PutLink(ctx, link); err != nil {
 		resp.Diagnostics.AddError("Unable to configure port", err.Error())
 		return
@@ -174,7 +216,7 @@ func (r *portResource) Create(ctx context.Context, req resource.CreateRequest, r
 		resp.Diagnostics.AddError("Unable to read back port configuration", err.Error())
 		return
 	}
-	portModelFromLink(&model, link, idx)
+	portModelFromLink(&model, link, idx, board)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 }
@@ -189,6 +231,7 @@ func (r *portResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	idx := int(model.Port.ValueInt64()) - 1
 
 	r.client.mu.Lock()
+	board := r.client.client.Board()
 	link, err := r.client.client.GetLink(ctx)
 	r.client.mu.Unlock()
 	if err != nil {
@@ -200,7 +243,7 @@ func (r *portResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		resp.State.RemoveResource(ctx)
 		return
 	}
-	portModelFromLink(&model, link, idx)
+	portModelFromLink(&model, link, idx, board)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 }
@@ -217,12 +260,13 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	r.client.mu.Lock()
 	defer r.client.mu.Unlock()
 
+	board := r.client.client.Board()
 	link, err := r.client.client.GetLink(ctx)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to read port configuration", err.Error())
 		return
 	}
-	linkApplyPlan(link, idx, &model)
+	linkApplyPlan(link, idx, &model, board)
 	if err := r.client.client.PutLink(ctx, link); err != nil {
 		resp.Diagnostics.AddError("Unable to configure port", err.Error())
 		return
@@ -233,7 +277,7 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		resp.Diagnostics.AddError("Unable to read back port configuration", err.Error())
 		return
 	}
-	portModelFromLink(&model, link, idx)
+	portModelFromLink(&model, link, idx, board)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 }

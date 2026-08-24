@@ -1,10 +1,14 @@
 package provider
 
 import (
+	"fmt"
 	"sync"
 
 	switchos "github.com/becloudless/switchos-client"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -17,6 +21,38 @@ import (
 type apiClient struct {
 	mu     sync.Mutex
 	client *switchos.Client
+}
+
+// isSet reports whether an attr.Value was explicitly given a known,
+// non-null value in config/plan.
+func isSet(v attr.Value) bool {
+	return !v.IsNull() && !v.IsUnknown()
+}
+
+// requireSupported adds a plan-time, attribute-scoped error if attrName
+// was explicitly set (isSet(configValue)) but supported is false.
+//
+// supported must come from a field on a value freshly read from the
+// device (e.g. switchos.Sys/VlanEntry/Link) being non-nil - per those
+// types' documented contract, a nil field there means this specific
+// device's wire response doesn't include it, i.e. it's genuinely
+// unsupported by this board/firmware (not just currently unset).
+// Checking this at plan time turns what would otherwise be a generic,
+// confusing "Provider produced inconsistent result after apply" error
+// (PutX silently drops the field, then the post-write GetX reads back
+// null) into a clear, actionable error before anything is written.
+func requireSupported(resp *resource.ModifyPlanResponse, board switchos.Board, attrName string, configValue attr.Value, supported bool) {
+	if !isSet(configValue) || supported {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(
+		path.Root(attrName),
+		"Field not supported by this device",
+		fmt.Sprintf(
+			"%q is set in the configuration, but this device (board %s) does not expose this field - its most recent response did not include it. Remove %q from the configuration for this device.",
+			attrName, board, attrName,
+		),
+	)
 }
 
 // -- generic pointer <-> tfsdk value conversion helpers --
@@ -33,21 +69,6 @@ func int64ValueToPtr(v types.Int64) *int64 {
 		return nil
 	}
 	n := v.ValueInt64()
-	return &n
-}
-
-func int32PtrToValue(p *int32) types.Int64 {
-	if p == nil {
-		return types.Int64Null()
-	}
-	return types.Int64Value(int64(*p))
-}
-
-func int64ValueToInt32Ptr(v types.Int64) *int32 {
-	if v.IsNull() || v.IsUnknown() {
-		return nil
-	}
-	n := int32(v.ValueInt64())
 	return &n
 }
 

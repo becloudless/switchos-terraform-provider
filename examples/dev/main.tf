@@ -58,7 +58,7 @@ resource "switchos_vlan" "test" {
   # learning       = true     # css318g/css328p/css354 only
   # mirror         = false    # css318g/css328p/css354 only
   # name           = "vlan10" # css318g/css328p/css354 only
-  # port_isolation = false    # css318g/css328p/css354 only
+#   port_isolation = false    # css318g/css328p/css354 only
 }
 
 # Per-port link configuration, keyed by 1-based port number. `speed`
@@ -67,11 +67,10 @@ resource "switchos_vlan" "test" {
 # else here is.
 resource "switchos_port" "test" {
   port             = 1
-  enabled          = true
+  enabled          = false
   auto_negotiation = true
   full_duplex      = true
   speed_control    = 0 # raw wire enum, board-specific meaning
-  name = "uplink" # css610pi/css610g/css318g/css328p/css354 only
+#   name = "uplink" # css610pi/css610g/css318g/css328p/css354 only
   # speed is computed-only, cannot be set
 }
-
