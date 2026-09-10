@@ -71,6 +71,27 @@ exists yet to check against (e.g. an empty VLAN table with no other
 entries to sample from); in that narrow case the field is only caught
 at `apply` time.
 
+Name fields (`switchos_port`'s `name`, `switchos_vlan`'s `name`) are
+also checked at `plan` time against the connected board's firmware
+name-length limit (`switchos-client`'s `MaxNameLength` - 15 bytes on
+Lite-dialect boards, 16 bytes on Classic-dialect boards). The device
+itself doesn't reject an overlong name, it silently truncates it, which
+without this check would otherwise only surface as a confusing
+"Provider produced inconsistent result after apply" error at `apply`
+time:
+
+```
+Error: Value too long for this device
+
+  with switchos_port.poe_p7,
+  on main.tf line 5, in resource "switchos_port" "poe_p7":
+   5:   name = "7-CAP-lite salle technique"
+
+"7-CAP-lite salle technique" is 27 bytes long, but "name" on this
+device (board CSS610PI) allows at most 15 bytes. The device would
+otherwise silently truncate it.
+```
+
 ## Testing
 
 Unit build/vet only need `go build ./...` / `go vet ./...` (no real
@@ -111,7 +132,7 @@ resource "switchos_vlan" "guest" {
   vlan_id       = 20
   igmp_snooping = true
   name          = "guest" # css318g/css328p/css354 only
-  members       = [true, true, false, false, false, false, false, false, false, false]
+  members       = [1, 2]
 }
 
 resource "switchos_port" "port1" {
@@ -138,7 +159,7 @@ resource "switchos_port" "port2" {
   `igmp_version`, `speed_control`) are exposed as human-readable, validated
   strings backed by switchos-client's canonical enum types - not raw wire
   integers. Per-port flag fields that used to be raw bit-packed integers
-  (e.g. `switchos_vlan`'s `members`) are exposed as a list of bool, one
-  entry per physical port (index 0 = port 1), not a raw bitmask integer.
-  See each attribute's description and the corresponding board's
+  (e.g. `switchos_vlan`'s `members`) are exposed as a list of 1-based port
+  numbers (e.g. `[1, 3, 4]`), not a raw bitmask integer or a per-port bool
+  array. See each attribute's description and the corresponding board's
   openapi.json for exact value meanings.

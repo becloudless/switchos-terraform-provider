@@ -20,6 +20,7 @@ import (
 
 var _ resource.Resource = &vlanResource{}
 var _ resource.ResourceWithImportState = &vlanResource{}
+var _ resource.ResourceWithModifyPlan = &vlanResource{}
 
 // vlanResource manages one entry of the device's VLAN table. The
 // underlying SwOS API replaces the entire table in one PUT, so
@@ -57,8 +58,8 @@ func (r *vlanResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.RequiresReplace()},
 			},
 			"members": schema.ListAttribute{
-				ElementType:         types.BoolType,
-				MarkdownDescription: "Per-port membership mask, one entry per physical port (index 0 = port 1). Not supported on css106p.",
+				ElementType:         types.Int64Type,
+				MarkdownDescription: "List of 1-based physical port numbers that are members of this VLAN (e.g. `[1, 3, 4]`). Not supported on css106p.",
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
@@ -109,9 +110,30 @@ func (r *vlanResource) Configure(_ context.Context, req resource.ConfigureReques
 	r.client = client
 }
 
+// ModifyPlan rejects, with a clear attribute-scoped error, a `name`
+// longer than this device's firmware allows (see switchos.MaxNameLength).
+// The device itself doesn't reject an overlong name, it silently
+// truncates it, which - left unchecked - would otherwise only surface
+// several layers away as a confusing "Provider produced inconsistent
+// result after apply" error at apply time.
+func (r *vlanResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || r.client == nil {
+		return
+	}
+
+	var config vlanResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	board := r.client.client.Board()
+	requireMaxLength(resp, board, "name", config.Name, switchos.MaxNameLength(board))
+}
+
 func vlanModelFromEntry(model *vlanResourceModel, e *switchos.VlanEntry) {
 	model.VlanId = int64PtrToValue(e.VlanId)
-	model.Members = boolSlicePtrToValue(e.Members)
+	model.Members = boolSlicePtrToPortNumbersValue(e.Members)
 	model.IgmpSnooping = boolPtrToValue(e.IgmpSnooping)
 	model.Learning = boolPtrToValue(e.Learning)
 	model.Mirror = boolPtrToValue(e.Mirror)
@@ -119,9 +141,12 @@ func vlanModelFromEntry(model *vlanResourceModel, e *switchos.VlanEntry) {
 	model.PortIsolation = boolPtrToValue(e.PortIsolation)
 }
 
-func vlanEntryApplyPlan(e *switchos.VlanEntry, model *vlanResourceModel) {
+// vlanEntryApplyPlan overlays known, non-null fields from model onto e.
+// numPorts (from switchos.PortCount(board)) sizes the per-port bool
+// slice built from model.Members' list of 1-based port numbers.
+func vlanEntryApplyPlan(e *switchos.VlanEntry, model *vlanResourceModel, numPorts int) {
 	if !model.Members.IsUnknown() && !model.Members.IsNull() {
-		e.Members = boolSliceValueToPtr(model.Members)
+		e.Members = portNumbersValueToBoolSlice(model.Members, numPorts)
 	}
 	if !model.IgmpSnooping.IsUnknown() && !model.IgmpSnooping.IsNull() {
 		e.IgmpSnooping = boolValueToPtr(model.IgmpSnooping)
@@ -173,7 +198,7 @@ func (r *vlanResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 
 	entry := switchos.VlanEntry{VlanId: &vlanID}
-	vlanEntryApplyPlan(&entry, &model)
+	vlanEntryApplyPlan(&entry, &model, switchos.PortCount(r.client.client.Board()))
 	v = append(v, entry)
 
 	if err := r.client.client.PutVlan(ctx, v); err != nil {
@@ -246,7 +271,7 @@ func (r *vlanResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		resp.Diagnostics.AddError("VLAN not found", fmt.Sprintf("VLAN %d was not found in the device's VLAN table", vlanID))
 		return
 	}
-	vlanEntryApplyPlan(&v[idx], &model)
+	vlanEntryApplyPlan(&v[idx], &model, switchos.PortCount(r.client.client.Board()))
 
 	if err := r.client.client.PutVlan(ctx, v); err != nil {
 		resp.Diagnostics.AddError("Unable to update VLAN", err.Error())

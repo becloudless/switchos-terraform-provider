@@ -54,7 +54,7 @@ resource "switchos_snmp" "test" {
 resource "switchos_vlan" "test" {
   vlan_id = 10
   # igmp_snooping  = true      # not supported on css106p
-  # members        = 63       # css610pi/css610g/css318g/css328p/css354 only
+  # members        = [1, 2]   # css610pi/css610g/css318g/css328p/css354 only
   # learning       = true     # css318g/css328p/css354 only
   # mirror         = false    # css318g/css328p/css354 only
   # name           = "vlan10" # css318g/css328p/css354 only

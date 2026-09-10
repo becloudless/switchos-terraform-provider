@@ -200,6 +200,7 @@ func (r *portResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	requireSupported(resp, board, "name", config.Name, link.Name != nil)
 
 	requireValidEnumValue(resp, board, "speed_control", config.SpeedControl, switchos.ValidLinkSpeeds(board))
+	requireMaxLength(resp, board, "name", config.Name, switchos.MaxNameLength(board))
 
 	idx := int(config.Port.ValueInt64()) - 1
 	r.client.mu.Lock()

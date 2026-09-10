@@ -117,31 +117,40 @@ func int32ValueToPtr(v types.Int64) *int32 {
 	return &n
 }
 
-// -- *[]bool (per-port flag array) <-> tfsdk.List(BoolType) conversion helpers --
+// -- *[]bool (per-port flag array) <-> tfsdk.List(Int64Type) of 1-based port numbers conversion helpers --
 
-// boolSlicePtrToValue converts a device-reported per-port bool slice
-// (nil if the device doesn't support this field) to a tfsdk bool list.
-func boolSlicePtrToValue(p *[]bool) types.List {
+// boolSlicePtrToPortNumbersValue converts a device-reported per-port
+// membership bitmask (nil if the device doesn't support this field) to
+// a tfsdk list of the 1-based port numbers whose bit is set, e.g.
+// []bool{true, false, true} -> [1, 3].
+func boolSlicePtrToPortNumbersValue(p *[]bool) types.List {
 	if p == nil {
-		return types.ListNull(types.BoolType)
+		return types.ListNull(types.Int64Type)
 	}
-	elems := make([]attr.Value, len(*p))
+	elems := make([]attr.Value, 0, len(*p))
 	for i, b := range *p {
-		elems[i] = types.BoolValue(b)
+		if b {
+			elems = append(elems, types.Int64Value(int64(i+1)))
+		}
 	}
-	return types.ListValueMust(types.BoolType, elems)
+	return types.ListValueMust(types.Int64Type, elems)
 }
 
-// boolSliceValueToPtr converts a config/plan bool list back to a
-// *[]bool. Returns nil if v is null/unknown (field left unset).
-func boolSliceValueToPtr(v types.List) *[]bool {
+// portNumbersValueToBoolSlice converts a config/plan list of 1-based
+// port numbers back into a *[]bool of length numPorts (index 0 = port
+// 1). Returns nil if v is null/unknown (field left unset).
+func portNumbersValueToBoolSlice(v types.List, numPorts int) *[]bool {
 	if v.IsNull() || v.IsUnknown() {
 		return nil
 	}
-	out := make([]bool, len(v.Elements()))
-	for i, e := range v.Elements() {
-		if b, ok := e.(types.Bool); ok {
-			out[i] = b.ValueBool()
+	out := make([]bool, numPorts)
+	for _, e := range v.Elements() {
+		i64, ok := e.(types.Int64)
+		if !ok || i64.IsNull() || i64.IsUnknown() {
+			continue
+		}
+		if port := int(i64.ValueInt64()); port >= 1 && port <= numPorts {
+			out[port-1] = true
 		}
 	}
 	return &out
@@ -208,6 +217,30 @@ func requireValidEnumValue[T ~string](resp *resource.ModifyPlanResponse, board s
 			sv.ValueString(), attrName, board, toStrings(valid),
 		),
 	)
+}
+
+// requireMaxLength adds a plan-time, attribute-scoped error if
+// configValue is a non-null/non-unknown string longer than maxLen
+// bytes. The device itself doesn't reject an overlong name - it
+// silently truncates it (see switchos.MaxNameLength) - so without this
+// check the mismatch would otherwise only surface several layers away
+// as a confusing "Provider produced inconsistent result after apply"
+// error at apply time.
+func requireMaxLength(resp *resource.ModifyPlanResponse, board switchos.Board, attrName string, configValue attr.Value, maxLen int) {
+	sv, ok := configValue.(types.String)
+	if !ok || !isSet(sv) {
+		return
+	}
+	if n := len(sv.ValueString()); n > maxLen {
+		resp.Diagnostics.AddAttributeError(
+			path.Root(attrName),
+			"Value too long for this device",
+			fmt.Sprintf(
+				"%q is %d bytes long, but %q on this device (board %s) allows at most %d bytes. The device would otherwise silently truncate it.",
+				sv.ValueString(), n, attrName, board, maxLen,
+			),
+		)
+	}
 }
 
 // -- per-port array helpers (0-based index) --
