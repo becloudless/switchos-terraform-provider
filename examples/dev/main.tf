@@ -73,4 +73,8 @@ resource "switchos_port" "test" {
   speed_control    = "10M" # board-specific set of valid speed strings, e.g. 10M/100M/1G/2.5G/5G/10G/40G
 #   name = "uplink" # css610pi/css610g/css318g/css328p/css354 only
   # speed is computed-only, cannot be set
+  vlan_mode       = "optional" # board-specific set of valid values, e.g. disabled/optional/enabled/strict
+  vlan_receive    = "any"      # one of: any/tagged/untagged
+  default_vlan_id = 1
+  force_vlan_id   = false
 }

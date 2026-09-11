@@ -31,9 +31,11 @@ provider "switchos" {
 - `switchos_snmp` — device-wide SNMP settings. Singleton.
 - `switchos_vlan` — one entry of the VLAN table, keyed by `vlan_id`.
 - `switchos_port` — per-port link configuration, keyed by 1-based `port`
-  number. Also manages per-port PoE (`poe_out`, `poe_priority`,
-  `poe_voltage_level`, `poe_lldp_enabled`) on boards with PoE hardware
-  (css610pi/css328p/css354); all `poe_*` fields read back as `null` on
+  number. Also manages per-port VLAN ingress settings (`vlan_mode`,
+  `vlan_receive`, `default_vlan_id`, `force_vlan_id`) and per-port PoE
+  (`poe_out`, `poe_priority`, `poe_voltage_level`, `poe_lldp_enabled`) on
+  boards with PoE hardware (css610pi/css328p/css354); all `poe_*` fields
+  read back as `null` on
   boards without PoE hardware.
 
 `switchos_sys`, `switchos_snmp`, and `switchos_port` manage settings that
@@ -142,9 +144,13 @@ resource "switchos_port" "port1" {
 }
 
 resource "switchos_port" "port2" {
-  port     = 2
-  enabled  = true
-  poe_out  = "auto" # css610pi/css328p/css354 only
+  port            = 2
+  enabled         = true
+  poe_out         = "auto" # css610pi/css328p/css354 only
+  vlan_mode       = "strict" # board-specific set of valid values, e.g. disabled/optional/enabled/strict
+  vlan_receive    = "tagged"
+  default_vlan_id = 20
+  force_vlan_id   = false
 }
 ```
 

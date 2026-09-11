@@ -46,6 +46,10 @@ type portResourceModel struct {
 	SpeedControl    types.String `tfsdk:"speed_control"`
 	Name            types.String `tfsdk:"name"`
 	Speed           types.String `tfsdk:"speed"`
+	VlanMode        types.String `tfsdk:"vlan_mode"`
+	VlanReceive     types.String `tfsdk:"vlan_receive"`
+	DefaultVlanId   types.Int64  `tfsdk:"default_vlan_id"`
+	ForceVlanId     types.Bool   `tfsdk:"force_vlan_id"`
 
 	// PoE fields. Only supported on boards with PoE hardware
 	// (css610pi/css328p/css354) - see switchos.Client.GetPoe. All
@@ -108,6 +112,32 @@ func (r *portResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"speed": schema.StringAttribute{
 				MarkdownDescription: "Read-only current negotiated speed; meaning is board-specific, see speed_control.",
 				Computed:            true,
+			},
+			"vlan_mode": schema.StringAttribute{
+				MarkdownDescription: "VLAN Mode for this port; valid values are board-specific (Lite boards lack \"enabled\", see the board's own openapi.json). One of: " + fmt.Sprint(toStrings(switchos.AllVlanModes())) + " - but only a subset applies to any given board.",
+				Optional:            true,
+				Computed:            true,
+				Validators:          []validator.String{stringvalidator.OneOf(toStrings(switchos.AllVlanModes())...)},
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"default_vlan_id": schema.Int64Attribute{
+				MarkdownDescription: "Default VLAN ID: the VLAN assigned to untagged ingress frames on this port (fwd.b's per-port VLAN settings).",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+			},
+			"force_vlan_id": schema.BoolAttribute{
+				MarkdownDescription: "Force VLAN ID: when enabled, default_vlan_id is applied to all ingress frames on this port regardless of tag, not just untagged ones.",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+			"vlan_receive": schema.StringAttribute{
+				MarkdownDescription: "VLAN Receive: which frames this port accepts based on VLAN tag presence. One of: " + fmt.Sprint(toStrings(switchos.AllVlanReceiveModes())) + ".",
+				Optional:            true,
+				Computed:            true,
+				Validators:          []validator.String{stringvalidator.OneOf(toStrings(switchos.AllVlanReceiveModes())...)},
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"poe_out": schema.StringAttribute{
 				MarkdownDescription: "PoE output enable mode. Only supported on boards with PoE hardware. One of: " + fmt.Sprint(toStrings(switchos.AllPoeOuts())) + ".",
@@ -202,6 +232,19 @@ func (r *portResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	requireValidEnumValue(resp, board, "speed_control", config.SpeedControl, switchos.ValidLinkSpeeds(board))
 	requireMaxLength(resp, board, "name", config.Name, switchos.MaxNameLength(board))
 
+	r.client.mu.Lock()
+	fwd, err := r.client.client.GetForwarding(ctx)
+	r.client.mu.Unlock()
+	if err != nil {
+		return
+	}
+	requireSupported(resp, board, "vlan_mode", config.VlanMode, fwd.VlanMode != nil)
+	requireSupported(resp, board, "vlan_receive", config.VlanReceive, fwd.VlanReceive != nil)
+	requireSupported(resp, board, "default_vlan_id", config.DefaultVlanId, fwd.DefaultVlanId != nil)
+	requireSupported(resp, board, "force_vlan_id", config.ForceVlanId, fwd.ForceVlanId != nil)
+
+	requireValidEnumValue(resp, board, "vlan_mode", config.VlanMode, switchos.ValidVlanModes(board))
+
 	idx := int(config.Port.ValueInt64()) - 1
 	r.client.mu.Lock()
 	poe, err := r.client.client.GetPoe(ctx)
@@ -228,6 +271,16 @@ func portModelFromLink(model *portResourceModel, link *switchos.Link, idx int, b
 	model.Speed = stringEnumPtrToValue(arrayGet(link.Speed, idx))
 }
 
+// portModelFromForwarding populates the vlan_mode/vlan_receive/
+// default_vlan_id/force_vlan_id fields of model from index idx
+// (0-based) of fwd.
+func portModelFromForwarding(model *portResourceModel, fwd *switchos.Forwarding, idx int) {
+	model.VlanMode = stringEnumPtrToValue(arrayGet(fwd.VlanMode, idx))
+	model.VlanReceive = stringEnumPtrToValue(arrayGet(fwd.VlanReceive, idx))
+	model.DefaultVlanId = int64PtrToValue(arrayGet(fwd.DefaultVlanId, idx))
+	model.ForceVlanId = boolPtrToValue(arrayGet(fwd.ForceVlanId, idx))
+}
+
 // linkApplyPlan overlays known, non-null port-scoped fields from model
 // onto link at index idx (0-based). board selects which speed_control
 // code<->label table to use.
@@ -248,6 +301,28 @@ func linkApplyPlan(link *switchos.Link, idx int, model *portResourceModel, board
 	}
 	if !model.Name.IsUnknown() && !model.Name.IsNull() {
 		link.Name = arraySet(link.Name, idx, model.Name.ValueString())
+	}
+}
+
+// forwardingApplyPlan overlays known, non-null vlan_mode/vlan_receive/
+// default_vlan_id/force_vlan_id fields from model onto fwd at index idx
+// (0-based), growing fwd's slices as needed.
+func forwardingApplyPlan(fwd *switchos.Forwarding, idx int, model *portResourceModel) {
+	if !model.VlanMode.IsUnknown() && !model.VlanMode.IsNull() {
+		if code := stringValueToEnumPtr[switchos.VlanMode](model.VlanMode); code != nil {
+			fwd.VlanMode = arraySet(fwd.VlanMode, idx, *code)
+		}
+	}
+	if !model.VlanReceive.IsUnknown() && !model.VlanReceive.IsNull() {
+		if code := stringValueToEnumPtr[switchos.VlanReceive](model.VlanReceive); code != nil {
+			fwd.VlanReceive = arraySet(fwd.VlanReceive, idx, *code)
+		}
+	}
+	if !model.DefaultVlanId.IsUnknown() && !model.DefaultVlanId.IsNull() {
+		fwd.DefaultVlanId = arraySet(fwd.DefaultVlanId, idx, model.DefaultVlanId.ValueInt64())
+	}
+	if !model.ForceVlanId.IsUnknown() && !model.ForceVlanId.IsNull() {
+		fwd.ForceVlanId = arraySet(fwd.ForceVlanId, idx, model.ForceVlanId.ValueBool())
 	}
 }
 
@@ -336,6 +411,17 @@ func (r *portResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 
+	fwd, err := r.client.client.GetForwarding(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read VLAN forwarding configuration", err.Error())
+		return
+	}
+	forwardingApplyPlan(fwd, idx, &model)
+	if err := r.client.client.PutForwarding(ctx, fwd); err != nil {
+		resp.Diagnostics.AddError("Unable to configure VLAN forwarding", err.Error())
+		return
+	}
+
 	poe, err := r.client.client.GetPoe(ctx)
 	if err != nil && !errors.Is(err, switchos.ErrUnsupported) {
 		resp.Diagnostics.AddError("Unable to read PoE configuration", err.Error())
@@ -355,6 +441,13 @@ func (r *portResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 	portModelFromLink(&model, link, idx, board)
+
+	fwd, err = r.client.client.GetForwarding(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read back VLAN forwarding configuration", err.Error())
+		return
+	}
+	portModelFromForwarding(&model, fwd, idx)
 
 	poe, err = r.client.client.GetPoe(ctx)
 	if err != nil && !errors.Is(err, switchos.ErrUnsupported) {
@@ -389,6 +482,15 @@ func (r *portResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		return
 	}
 	portModelFromLink(&model, link, idx, board)
+
+	r.client.mu.Lock()
+	fwd, err := r.client.client.GetForwarding(ctx)
+	r.client.mu.Unlock()
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read VLAN forwarding configuration", err.Error())
+		return
+	}
+	portModelFromForwarding(&model, fwd, idx)
 
 	r.client.mu.Lock()
 	poe, err := r.client.client.GetPoe(ctx)
@@ -426,6 +528,17 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
+	fwd, err := r.client.client.GetForwarding(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read VLAN forwarding configuration", err.Error())
+		return
+	}
+	forwardingApplyPlan(fwd, idx, &model)
+	if err := r.client.client.PutForwarding(ctx, fwd); err != nil {
+		resp.Diagnostics.AddError("Unable to configure VLAN forwarding", err.Error())
+		return
+	}
+
 	poe, err := r.client.client.GetPoe(ctx)
 	if err != nil && !errors.Is(err, switchos.ErrUnsupported) {
 		resp.Diagnostics.AddError("Unable to read PoE configuration", err.Error())
@@ -445,6 +558,13 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 	portModelFromLink(&model, link, idx, board)
+
+	fwd, err = r.client.client.GetForwarding(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read back VLAN forwarding configuration", err.Error())
+		return
+	}
+	portModelFromForwarding(&model, fwd, idx)
 
 	poe, err = r.client.client.GetPoe(ctx)
 	if err != nil && !errors.Is(err, switchos.ErrUnsupported) {
