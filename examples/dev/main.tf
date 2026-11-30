@@ -77,4 +77,5 @@ resource "switchos_port" "test" {
   vlan_receive    = "any"      # one of: any/tagged/untagged
   default_vlan_id = 1
   force_vlan_id   = false
+  # isolation_allowed_ports = [2, 3] # Port Isolation: 1-based ports this port may forward received frames to
 }

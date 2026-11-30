@@ -32,7 +32,8 @@ provider "switchos" {
 - `switchos_vlan` — one entry of the VLAN table, keyed by `vlan_id`.
 - `switchos_port` — per-port link configuration, keyed by 1-based `port`
   number. Also manages per-port VLAN ingress settings (`vlan_mode`,
-  `vlan_receive`, `default_vlan_id`, `force_vlan_id`) and per-port PoE
+  `vlan_receive`, `default_vlan_id`, `force_vlan_id`), per-port Port
+  Isolation (`isolation_allowed_ports`), and per-port PoE
   (`poe_out`, `poe_priority`, `poe_voltage_level`, `poe_lldp_enabled`) on
   boards with PoE hardware (css610pi/css328p/css354); all `poe_*` fields
   read back as `null` on
@@ -151,6 +152,7 @@ resource "switchos_port" "port2" {
   vlan_receive    = "tagged"
   default_vlan_id = 20
   force_vlan_id   = false
+  isolation_allowed_ports = [1, 9] # frames received on port 2 may only be forwarded to ports 1 and 9
 }
 ```
 

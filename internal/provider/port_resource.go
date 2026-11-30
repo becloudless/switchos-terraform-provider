@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -39,17 +40,18 @@ func NewPortResource() resource.Resource {
 }
 
 type portResourceModel struct {
-	Port            types.Int64  `tfsdk:"port"`
-	Enabled         types.Bool   `tfsdk:"enabled"`
-	AutoNegotiation types.Bool   `tfsdk:"auto_negotiation"`
-	FullDuplex      types.Bool   `tfsdk:"full_duplex"`
-	SpeedControl    types.String `tfsdk:"speed_control"`
-	Name            types.String `tfsdk:"name"`
-	Speed           types.String `tfsdk:"speed"`
-	VlanMode        types.String `tfsdk:"vlan_mode"`
-	VlanReceive     types.String `tfsdk:"vlan_receive"`
-	DefaultVlanId   types.Int64  `tfsdk:"default_vlan_id"`
-	ForceVlanId     types.Bool   `tfsdk:"force_vlan_id"`
+	Port                  types.Int64  `tfsdk:"port"`
+	Enabled               types.Bool   `tfsdk:"enabled"`
+	AutoNegotiation       types.Bool   `tfsdk:"auto_negotiation"`
+	FullDuplex            types.Bool   `tfsdk:"full_duplex"`
+	SpeedControl          types.String `tfsdk:"speed_control"`
+	Name                  types.String `tfsdk:"name"`
+	Speed                 types.String `tfsdk:"speed"`
+	VlanMode              types.String `tfsdk:"vlan_mode"`
+	VlanReceive           types.String `tfsdk:"vlan_receive"`
+	DefaultVlanId         types.Int64  `tfsdk:"default_vlan_id"`
+	ForceVlanId           types.Bool   `tfsdk:"force_vlan_id"`
+	IsolationAllowedPorts types.List   `tfsdk:"isolation_allowed_ports"`
 
 	// PoE fields. Only supported on boards with PoE hardware
 	// (css610pi/css328p/css354) - see switchos.Client.GetPoe. All
@@ -138,6 +140,13 @@ func (r *portResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Computed:            true,
 				Validators:          []validator.String{stringvalidator.OneOf(toStrings(switchos.AllVlanReceiveModes())...)},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"isolation_allowed_ports": schema.ListAttribute{
+				ElementType:         types.Int64Type,
+				MarkdownDescription: "Port Isolation: list of 1-based physical port numbers that frames received on this port are allowed to be forwarded to (fwd.b's \"Port Isolation\" tab). By default every other port is allowed (a port never needs to forward to itself).",
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.List{listplanmodifier.UseStateForUnknown()},
 			},
 			"poe_out": schema.StringAttribute{
 				MarkdownDescription: "PoE output enable mode. Only supported on boards with PoE hardware. One of: " + fmt.Sprint(toStrings(switchos.AllPoeOuts())) + ".",
@@ -242,6 +251,7 @@ func (r *portResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	requireSupported(resp, board, "vlan_receive", config.VlanReceive, fwd.VlanReceive != nil)
 	requireSupported(resp, board, "default_vlan_id", config.DefaultVlanId, fwd.DefaultVlanId != nil)
 	requireSupported(resp, board, "force_vlan_id", config.ForceVlanId, fwd.ForceVlanId != nil)
+	requireSupported(resp, board, "isolation_allowed_ports", config.IsolationAllowedPorts, fwd.PortIsolation != nil)
 
 	requireValidEnumValue(resp, board, "vlan_mode", config.VlanMode, switchos.ValidVlanModes(board))
 
@@ -272,13 +282,14 @@ func portModelFromLink(model *portResourceModel, link *switchos.Link, idx int, b
 }
 
 // portModelFromForwarding populates the vlan_mode/vlan_receive/
-// default_vlan_id/force_vlan_id fields of model from index idx
-// (0-based) of fwd.
+// default_vlan_id/force_vlan_id/isolation_allowed_ports fields of
+// model from index idx (0-based) of fwd.
 func portModelFromForwarding(model *portResourceModel, fwd *switchos.Forwarding, idx int) {
 	model.VlanMode = stringEnumPtrToValue(arrayGet(fwd.VlanMode, idx))
 	model.VlanReceive = stringEnumPtrToValue(arrayGet(fwd.VlanReceive, idx))
 	model.DefaultVlanId = int64PtrToValue(arrayGet(fwd.DefaultVlanId, idx))
 	model.ForceVlanId = boolPtrToValue(arrayGet(fwd.ForceVlanId, idx))
+	model.IsolationAllowedPorts = boolSlicePtrToPortNumbersValue(arrayGet(fwd.PortIsolation, idx))
 }
 
 // linkApplyPlan overlays known, non-null port-scoped fields from model
@@ -305,9 +316,12 @@ func linkApplyPlan(link *switchos.Link, idx int, model *portResourceModel, board
 }
 
 // forwardingApplyPlan overlays known, non-null vlan_mode/vlan_receive/
-// default_vlan_id/force_vlan_id fields from model onto fwd at index idx
-// (0-based), growing fwd's slices as needed.
-func forwardingApplyPlan(fwd *switchos.Forwarding, idx int, model *portResourceModel) {
+// default_vlan_id/force_vlan_id/isolation_allowed_ports fields from
+// model onto fwd at index idx (0-based), growing fwd's slices as
+// needed. numPorts (from switchos.PortCount(board)) sizes the
+// per-port bool slice built from model.IsolationAllowedPorts' list of
+// 1-based port numbers.
+func forwardingApplyPlan(fwd *switchos.Forwarding, idx int, model *portResourceModel, numPorts int) {
 	if !model.VlanMode.IsUnknown() && !model.VlanMode.IsNull() {
 		if code := stringValueToEnumPtr[switchos.VlanMode](model.VlanMode); code != nil {
 			fwd.VlanMode = arraySet(fwd.VlanMode, idx, *code)
@@ -323,6 +337,11 @@ func forwardingApplyPlan(fwd *switchos.Forwarding, idx int, model *portResourceM
 	}
 	if !model.ForceVlanId.IsUnknown() && !model.ForceVlanId.IsNull() {
 		fwd.ForceVlanId = arraySet(fwd.ForceVlanId, idx, model.ForceVlanId.ValueBool())
+	}
+	if !model.IsolationAllowedPorts.IsUnknown() && !model.IsolationAllowedPorts.IsNull() {
+		if row := portNumbersValueToBoolSlice(model.IsolationAllowedPorts, numPorts); row != nil {
+			fwd.PortIsolation = arraySet(fwd.PortIsolation, idx, *row)
+		}
 	}
 }
 
@@ -416,7 +435,7 @@ func (r *portResource) Create(ctx context.Context, req resource.CreateRequest, r
 		resp.Diagnostics.AddError("Unable to read VLAN forwarding configuration", err.Error())
 		return
 	}
-	forwardingApplyPlan(fwd, idx, &model)
+	forwardingApplyPlan(fwd, idx, &model, switchos.PortCount(board))
 	if err := r.client.client.PutForwarding(ctx, fwd); err != nil {
 		resp.Diagnostics.AddError("Unable to configure VLAN forwarding", err.Error())
 		return
@@ -533,7 +552,7 @@ func (r *portResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		resp.Diagnostics.AddError("Unable to read VLAN forwarding configuration", err.Error())
 		return
 	}
-	forwardingApplyPlan(fwd, idx, &model)
+	forwardingApplyPlan(fwd, idx, &model, switchos.PortCount(board))
 	if err := r.client.client.PutForwarding(ctx, fwd); err != nil {
 		resp.Diagnostics.AddError("Unable to configure VLAN forwarding", err.Error())
 		return
