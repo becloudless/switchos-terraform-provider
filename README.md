@@ -1,5 +1,7 @@
 # terraform-provider-switchos
 
+> **Superseded.** Replaced by [switchkit](https://github.com/becloudless/switchkit) (board-independent API, drivers, Terraform provider and Prometheus exporter). No longer maintained.
+
 A Terraform provider for MikroTik SwOS switches (CSS106, CSS318, CSS328,
 CSS354, CSS610 families), built on top of the unified
 [switchos-client](https://github.com/becloudless/switchos-client) Go client. The provider auto-detects
